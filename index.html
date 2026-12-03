@@ -406,7 +406,7 @@ input.locked:disabled{opacity:1;-webkit-text-fill-color:#5b6b82}
    <div class="field full locfield"><label>Location</label><input id="fLocation" placeholder="Shelf / Location" required></div>
    <div class="trio">
     <div class="field"><label>Count</label><input id="fCount" type="number" step="1" min="0" inputmode="numeric" placeholder="Qty"></div>
-    <div class="field"><label>End Inv.</label><input id="fEnd" type="number" step="1" inputmode="numeric"></div>
+    <div class="field"><label>End Inv.</label><input id="fEnd" type="number" step="any" min="0" inputmode="decimal"></div>
     <div class="field"><label>Total count</label><input id="fTotal" readonly tabindex="-1" aria-label="Total count of all dates" value="—"></div>
    </div>
    <div class="field full countextras"><div id="countByDate"></div><small id="existingCountNote" style="display:block;color:var(--muted)">No count entered for this date yet.</small><button type="button" class="ghost" id="clearCountBtn" style="display:none;margin-top:8px">Clear this date's count</button></div>
@@ -427,6 +427,11 @@ input.locked:disabled{opacity:1;-webkit-text-fill-color:#5b6b82}
   <label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px;font-size:13px"><input type="checkbox" id="wipeAck" style="margin-top:3px"><span>I understand all current data will be erased and replaced.</span></label>
  </div>
  <div class="modalfoot"><button class="ghost" id="wipeNo" type="button">Cancel</button><button class="danger" id="wipeYes" type="button" disabled>Erase &amp; import</button></div>
+</div></div>
+<div class="modalback" id="dateModal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="dateModalTitle" style="width:min(380px,100%)">
+ <div class="modalhead"><h2 id="dateModalTitle">Add count date</h2></div>
+ <div class="modalbody"><p style="margin:0 0 10px;font-size:13px">Pick the new count date. A new Count column and Counted By column are added to the Google Sheet and appear on every device.</p><input type="date" id="dateModalInput" min="2000-01-01" max="2099-12-31" style="width:100%;font-size:16px;padding:8px"></div>
+ <div class="modalfoot"><button class="ghost" id="dateModalNo" type="button">Cancel</button><button class="primary" id="dateModalYes" type="button">Add date</button></div>
 </div></div>
 <div class="modalback" id="exportModal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="exportTitle" style="width:min(440px,100%)">
  <div class="modalhead"><h2 id="exportTitle">Export report</h2><button class="ghost" id="exportClose" type="button">✕</button></div>
@@ -1457,20 +1462,23 @@ async function addCountDate(ds){
  const exists=countDates.includes(ds);
  if(!exists){
   if(!netOnline()){toast("Connect to the internet to add a new count date");return}
-  if(!confirm(`Add ${dateLabel(ds)} as a new count date?\n\nA new Count column is added to the Google Sheet and appears on every device.`))return;
   try{toast("Adding date…");const res=await postApi("adddate",{date:ds,by:activeProfile});setCountDates(res.dates||[...countDates,ds])}
   catch(err){alert(String(err.message||err).includes("Unknown action")?"Google is running an OLD Code.gs. Paste the new Code.gs, Save, then Deploy > Manage deployments > Edit > New version > Deploy.":"Could not add the date: "+(err.message||err));return}
  }
  $("countDate").value="Count ("+ds+")";page=1;render();toast("Counting date: "+dateLabel(ds))
 }
 $("addDateBtn").onclick=()=>{
- const last=countDates[countDates.length-1].split("/").map(Number),nx=new Date(2000+last[2],last[0]-1,last[1]+1);
- const iso=nx.getFullYear()+"-"+String(nx.getMonth()+1).padStart(2,"0")+"-"+String(nx.getDate()).padStart(2,"0");
- const inp=$("newDateInput");inp.value=iso;
- if(inp.showPicker){try{inp.showPicker();return}catch(e){}}
- const t=prompt("New count date (M/D/YY), for example "+(nx.getMonth()+1)+"/"+nx.getDate()+"/"+String(nx.getFullYear()).slice(2),(nx.getMonth()+1)+"/"+nx.getDate()+"/"+String(nx.getFullYear()).slice(2));
- if(!t)return;const m=t.trim().match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2}|\d{4})$/);if(!m){toast("Use the format M/D/YY");return}
- addCountDate(+m[1]+"/"+ +m[2]+"/"+String(m[3]).slice(-2))
+ const base=countDates.length?countDates[countDates.length-1].split("/").map(Number):null;
+ const nx=base?new Date(2000+base[2],base[0]-1,base[1]+1):new Date();
+ $("dateModalInput").value=nx.getFullYear()+"-"+String(nx.getMonth()+1).padStart(2,"0")+"-"+String(nx.getDate()).padStart(2,"0");
+ $("dateModal").classList.add("show");
+};
+$("dateModalNo").onclick=()=>$("dateModal").classList.remove("show");
+$("dateModalYes").onclick=()=>{
+ const v=$("dateModalInput").value;if(!v){toast("Choose a date first");return}
+ const [y,mo,da]=v.split("-").map(Number);if(!(y>=2000&&y<=2099)){toast("Choose a date from 2000 to 2099");return}
+ $("dateModal").classList.remove("show");
+ addCountDate(mo+"/"+da+"/"+String(y).slice(2));
 };
 $("newDateInput").onchange=e=>{const v=e.target.value;if(!v)return;const [y,mo,da]=v.split("-").map(Number);if(y<2000||y>2099){toast("Choose a date from 2000 to 2099");return}addCountDate(mo+"/"+da+"/"+String(y).slice(2))};
 function setDrawer(open){$("drawer").classList.toggle("open",open);$("drawer").setAttribute("aria-hidden",String(!open));$("drawerBack").hidden=!open;$("menuBtn").setAttribute("aria-expanded",String(open));document.documentElement.style.overflow=open?"hidden":""}
