@@ -611,6 +611,7 @@ async function importWithRetry(payload,epoch){
   catch(e){
    lastErr=e;attempt++;
    if(stopped())throw e;
+   if(/must be a number/i.test(String(e.message||e)))throw e; // a bad cell will never fix itself by retrying
    const msg=String(e.message||e),hint=explainServerError(msg);
    const wait=Math.min(3000*attempt,30000);
    window.__retryWait=true;
@@ -832,6 +833,8 @@ async function syncQueue(){
   while(netOnline()&&queue.length&&!syncPaused&&!cancelImportRequested&&myEpoch===syncEpoch){
    let item=queue[0];
    try{
+    // Batches saved on this device by an earlier attempt may still contain repeated header lines ("Part no." / "SRP"): drop them before sending.
+    if(item.action==="import"&&item.payload&&Array.isArray(item.payload.records)){const before=item.payload.records.length;item.payload.records=item.payload.records.filter(r=>!isImportHeaderRow(r));const removed=before-item.payload.records.length;if(removed){if(window.__importState){window.__importState.expected=Math.max(0,window.__importState.expected-removed);persistImportState()}saveLocal();if(!item.payload.records.length){queue.shift();syncCompletedCount++;saveLocal();continue}}}
     updateSyncStatus(item.action==="import"?`Uploading import batch ${item.payload?.batchNumber||""} of ${item.payload?.totalBatches||""}…`:`Sending ${syncCompletedCount+1} of ${syncStartedCount} saved changes…`);
     let response=item.action==="import"?await importWithRetry(item.payload,myEpoch):await jsonp({action:item.action,payload:JSON.stringify(item.payload)});
     if(myEpoch!==syncEpoch)break;
@@ -1074,7 +1077,7 @@ window.quickCount=id=>{id=decodeURIComponent(id);let r=records.find(x=>String(x.
 
 /* ---- REVIEW CENTER: every conflict / merge / block, in detail, with Resolve / Remove / Clear ---- */
 let reviewFilter="all";
-const NOTICE_LABEL={conflict:"Edit not saved",partial:"Saved partly",merged:"Merged",blocked:"Save blocked"};
+const NOTICE_LABEL={repeated:"Repeated parts",conflict:"Edit not saved",partial:"Saved partly",merged:"Merged",blocked:"Save blocked"};
 function saveNotices(){notices=notices.slice(0,200);try{localStorage.setItem("parts_notices",JSON.stringify(notices))}catch(e){}updateReviewBadges()}
 function addNotice(n){const rec={id:"n"+Date.now()+"_"+Math.floor(Math.random()*1e6),at:new Date().toISOString(),by:activeProfile,seen:false,...n};notices.unshift(rec);saveNotices();if(String(rec.by||"")===activeProfile)setTimeout(()=>{try{showNoticeDetail(rec.id,true)}catch(e){}},400)}
 function fieldLabel(k){return k==="Part Description"?"Description":/^Count \(/.test(k)?"Count "+dateLabel(k.slice(7,-1)):k}
@@ -1088,10 +1091,10 @@ function updateReviewBadges(){const c=reviewBadgeCount(),t=c?"("+c+")":"";["revi
 function latestFor(n){return records.find(r=>String(r.id)===String(n.recId))||(n.part?records.find(r=>recordKey(r)===recordKey({"Part no.":n.part,Location:n.loc})):null)}
 function reviewIsOpen(){return $("reviewModal").classList.contains("show")}
 function showVal(v){return v===""||v===null||v===undefined?"<i>blank</i>":esc(String(v))}
-const NOTICE_HELP={conflict:"What happened: someone else changed the same part or field before your edit reached Google Sheets, so YOUR edit was NOT saved. Their values were kept. Press Review & save again to reopen the latest version with your changes filled in.",partial:"What happened: most of your edit was saved, but some fields were changed by someone else first. Their values were kept for those fields and yours were NOT applied. Check them and save again if yours is the right one.",merged:"What happened: another person changed this part at the same time. Your changes were added on top and theirs were kept. Nothing was overwritten. No action is needed.",blocked:"What happened: this save was blocked and nothing was written. Check the reason below, then try again."};
+const NOTICE_HELP={repeated:"These Part no. appear more than once in the imported file. The first row of each part was kept as is; every other row was added with Location DUP-2, DUP-3… Use this list to check and tally each one, then rename the DUP location to the real one.",conflict:"What happened: someone else changed the same part or field before your edit reached Google Sheets, so YOUR edit was NOT saved. Their values were kept. Press Review & save again to reopen the latest version with your changes filled in.",partial:"What happened: most of your edit was saved, but some fields were changed by someone else first. Their values were kept for those fields and yours were NOT applied. Check them and save again if yours is the right one.",merged:"What happened: another person changed this part at the same time. Your changes were added on top and theirs were kept. Nothing was overwritten. No action is needed.",blocked:"What happened: this save was blocked and nothing was written. Check the reason below, then try again."};
 function noticeCard(n){
   const st=noticeStatus(n),latest=latestFor(n),fields=n.fields||[],hasBase=fields.some(f=>f.base!==undefined),hasTheirs=fields.some(f=>f.theirs!==undefined);
-  let by="",lat="";try{if(latest){const d=new Date(latest["Updated At"]);lat=`Sheet now: last changed by <b>${esc(latest["Updated By"]||"unknown")}</b>${isNaN(d)?"":" at "+esc(fmtDateTime(d.toISOString()))}, version ${esc(latest.Version||0)}.`}else if(n.part)lat="This part is no longer on the sheet."}catch(e){}
+  let by="",lat="";try{if(latest){const d=new Date(latest["Updated At"]);lat=`Sheet now: last changed by <b>${esc(latest["Updated By"]||"unknown")}</b>${isNaN(d)?"":" at "+esc(fmtDateTime(d.toISOString()))}, version ${esc(latest.Version||0)}.`}else if(n.part&&n.type!=="repeated")lat="This part is no longer on the sheet."}catch(e){}
   const table=fields.length?`<div class="rvtablewrap"><table class="rvtable"><thead><tr><th>Field</th><th>You tried</th>${hasBase?"<th>You opened with</th>":""}${hasTheirs?"<th>Theirs at that time</th>":""}${latest?"<th>Sheet now</th>":""}</tr></thead><tbody>${fields.map(f=>`<tr><td>${esc(fieldLabel(f.k))}</td><td>${showVal(f.yours)}</td>${hasBase?`<td>${showVal(f.base)}</td>`:""}${hasTheirs?`<td>${showVal(f.theirs)}</td>`:""}${latest?`<td>${showVal(latest[f.k])}</td>`:""}</tr>`).join("")}</tbody></table></div>`:"";
   const lines=(n.lines||[]).map(x=>esc(x)).join("\n");
   const btns=st==="open"?`<button type="button" class="primary" data-a="resolve" data-id="${esc(n.id)}">Review &amp; save again</button><button type="button" class="ghost" data-a="discard" data-id="${esc(n.id)}">Discard my entry</button>`:`<button type="button" class="ghost" data-a="remove" data-id="${esc(n.id)}">Remove</button>`;
@@ -1222,6 +1225,7 @@ function exportBackup(){const data={app:'Parts Inventory',version:1,createdAt:ne
 function parseCSV(text){let rows=[],row=[],cell='',quoted=false;for(let i=0;i<text.length;i++){let c=text[i],n=text[i+1];if(quoted){if(c==='"'&&n==='"'){cell+='"';i++}else if(c==='"')quoted=false;else cell+=c}else if(c==='"')quoted=true;else if(c===','){row.push(cell);cell=''}else if(c==='\n'){row.push(cell.replace(/\r$/,''));rows.push(row);row=[];cell=''}else cell+=c}if(cell.length||row.length){row.push(cell.replace(/\r$/,''));rows.push(row)}return rows.filter(r=>r.some(v=>String(v).trim()!==''))}
 function normHead(k){return String(k??'').replace(/^\ufeff/,'').replace(/\u00a0/g,' ').replace(/\s+/g,' ').trim().toLowerCase()}
 function mapHeader(k){let low=normHead(k);if(!low)return null;const aliases={'part no.':'Part no.','part no':'Part no.','part number':'Part no.','part #':'Part no.','part description':'Part Description','description':'Part Description','srp':'SRP','cost':'Cost','end inv.':'End Inv.','end inv':'End Inv.','end inventory':'End Inv.','profile':'Profile','location':'Location','remarks':'Remarks','remark':'Remarks','updated by':'Updated By','updated at':'Updated At'};if(aliases[low])return aliases[low];let exact=HEADERS.find(h=>normHead(h)===low);if(exact)return exact;let m=low.match(/count\s*\(?\s*(\d{1,2})\s*[\/\-.]\s*(\d{1,2})(?:\s*[\/\-.]\s*(\d{2,4}))?\s*\)?/);if(m){let f=COUNT_FIELDS.find(c=>{let d=c.match(/\((\d+)\/(\d+)\/(\d+)\)/);return d&&+d[1]===+m[1]&&+d[2]===+m[2]});if(f)return f}return null}
+function isImportHeaderRow(r){return /^part\s*(no\.?|number|#)$/i.test(String((r&&r['Part no.'])??'').trim())||(String((r&&r.SRP)??'').trim().toLowerCase()==='srp'&&String((r&&r.Cost)??'').trim().toLowerCase()==='cost')}
 // Excel numbers often arrive as text: "1,250.00", "₱1,250", "(5)", " 12 ", "-", "N/A". Turn them into plain numbers; blank for "-"/"N/A".
 function cleanImportNumber(v){
  if(typeof v!=='string')return v;
@@ -1318,9 +1322,14 @@ function dupReportHtml(groups){
  if(!groups.length)return"";
  const rowsN=groups.reduce((a,g)=>a+g.length-1,0);
  const items=groups.map(g=>{const same=g.every(x=>String(x.desc)===String(g[0].desc)&&String(x.end)===String(g[0].end)&&String(x.srp)===String(g[0].srp)&&String(x.cost)===String(g[0].cost));
-  return `<div style="padding:6px 0;border-top:1px solid #e3e7ee"><b>${esc(g[0].part)}</b> · appears ${g[0].count}×${same?' · <span style="color:#7a1f2a">identical rows</span>':' · <span style="color:#1d6b3a">values differ</span>'}`+
-  g.map(x=>`<div style="margin-left:10px;font-size:12px;opacity:.85">${x.n===1?'Kept row':'Row '+x.n} → Location ${esc(x.location)} · End Inv. ${esc(x.end)} · SRP ${esc(x.srp)} · Cost ${esc(x.cost)}${x.desc?' · '+esc(x.desc):''}</div>`).join("")+`</div>`}).join("");
+  return `<div style="padding:6px 0;border-top:1px solid #e3e7ee"><b>${esc(g[0].part)}</b> — ${esc(g[0].desc||"(no description)")}<br><span style="font-size:12px;opacity:.85">appears ${g[0].count}× · ${same?'<span style="color:#7a1f2a">identical rows</span>':'<span style="color:#1d6b3a">values differ</span>'}</span>`+
+  g.map(x=>`<div style="margin-left:10px;font-size:12px;opacity:.85">${x.n===1?'Kept row':'Row '+x.n} → Location ${esc(x.location)} · End Inv. ${esc(x.end)} · SRP ${esc(x.srp)} · Cost ${esc(x.cost)}</div>`).join("")+`</div>`}).join("");
  return `<div style="border:1px solid #cfd6e2;border-radius:10px;padding:8px 10px;font-size:13px"><b>${groups.length} part number${groups.length===1?'':'s'} repeated in this file</b> (${rowsN} extra row${rowsN===1?'':'s'} will be added as DUP-2, DUP-3…). Check each one:<div style="max-height:220px;overflow:auto;margin-top:6px">${items}</div></div>`;
+}
+function dupNotice(groups){
+ if(!groups.length)return;
+ const lines=groups.map(g=>`${g[0].part} — ${g[0].desc||"(no description)"} · ${g[0].count}× · `+g.map(x=>`${x.location==="(blank)"?"blank loc":x.location}: End Inv. ${x.end===""||x.end==null?"blank":x.end}`).join(" | "));
+ addNotice({type:"repeated",part:`${groups.length} repeated part number${groups.length===1?"":"s"}`,loc:"",lines});
 }
 function dupReportCsv(groups){
  const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
@@ -1351,7 +1360,11 @@ async function importFile(file){
   assertImportNotCancelled();
   setImportStatus("", "Checking inventory columns…", "Validating Part no., Part Description, SRP, Cost, and End Inv.", 20, false);
   validateImportColumns(items);
-  const allRows=items.map(importedRecord).filter(r=>r['Part no.']&&r['Part no.'].toLowerCase()!=='total');
+  // Excel/PDF-style files often repeat the header line ("Part no.", "SRP", "Cost"...) in the middle of the data. Those are not parts.
+  const isHeaderRow=isImportHeaderRow;
+  const parsedRows=items.map(importedRecord).filter(r=>r['Part no.']&&r['Part no.'].toLowerCase()!=='total');
+  const headerRows=parsedRows.filter(isHeaderRow).length;
+  const allRows=parsedRows.filter(r=>!isHeaderRow(r));
   const totalRows=items.filter(r=>String(r['Part no.']??r['Part no']??'').trim().toLowerCase()==='total').length;
   if(!allRows.length)throw Error('No valid part numbers found in the selected file');
   if(!netOnline())throw Error('Connect to the internet before importing. No import was queued or saved only on this device.');
@@ -1364,7 +1377,7 @@ async function importFile(file){
   const dupGroups=buildDupReport(allRows);
   const partNumbers=normalized.map(r=>String(r['Part no.']).trim().toUpperCase());
   const batches=makeImportBatches(normalized,file.name),totalBatches=batches.length;
-  const summary=`Read ${normalized.length.toLocaleString()} valid parts from ${sourceSheet}${totalRows?` (${totalRows} Total summary row skipped)`:''}${duplicateCount?` (${duplicateCount} repeated Part no. row${duplicateCount===1?'':'s'} imported as separate rows with Location DUP-2, DUP-3…; e.g. ${[...dupParts].slice(0,5).join(', ')}${dupParts.size>5?', …':''})`:''}. Only Part no., Part Description, SRP, Cost, and End Inv. will be imported to Google Sheets → Inventory. ${totalBatches} size-optimized batches will be used; the other inventory fields remain blank on new catalog rows.`;
+  const summary=`Read ${normalized.length.toLocaleString()} valid parts from ${sourceSheet}${totalRows?` (${totalRows} Total summary row skipped)`:''}${headerRows?` (${headerRows} repeated header row${headerRows===1?'':'s'} skipped)`:''}${duplicateCount?` (${duplicateCount} repeated Part no. row${duplicateCount===1?'':'s'} imported as separate rows with Location DUP-2, DUP-3…; e.g. ${[...dupParts].slice(0,5).join(', ')}${dupParts.size>5?', …':''})`:''}. Only Part no., Part Description, SRP, Cost, and End Inv. will be imported to Google Sheets → Inventory. ${totalBatches} size-optimized batches will be used; the other inventory fields remain blank on new catalog rows.`;
   importReading=false;updateImportControls();
   if(!(await confirmWipe(normalized.length,file.name,dupReportHtml(dupGroups)))){
    setImportStatus("", "Import not started", "You cancelled. Nothing was erased and no rows were uploaded.", 0, false);return;
@@ -1375,6 +1388,7 @@ async function importFile(file){
   resetLocalData(wiped.cursors,wiped.epoch);
   setImportStatus("", "Old data erased", summary, 15, false);
   showDupInStatus(dupGroups);
+  dupNotice(dupGroups);
   assertImportNotCancelled();
   window.__importState={expected:normalized.length,imported:0,added:0,updated:0,changed:0,unchanged:0,confirmedBatches:0,totalBatches,partNumbers,fileName:file.name,lastError:"",failedBatch:0};
   window.__importLastError="";window.__importFailedBatch=0;persistImportState();
