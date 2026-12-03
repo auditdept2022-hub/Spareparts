@@ -419,6 +419,7 @@ input.locked:disabled{opacity:1;-webkit-text-fill-color:#5b6b82}
  <div class="modalhead"><h2 id="wipeTitle" style="color:#b52e3c">⚠ Replace ALL data?</h2></div>
  <div class="modalbody">
   <p id="wipeSummary" style="margin:0 0 10px;font-size:13px"></p>
+  <div id="wipeDupBox" style="display:none;margin:0 0 10px"></div>
   <div style="background:#fff0f1;border:1px solid #f0c3c8;border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.45;color:#7a1f2a">
    <b>Warning:</b> importing will <b>erase everything</b> in Google Sheets first: Inventory, counts, Activity Log, Count History, Change Log and Conflicts. Only the rows from the new file will remain. Importing may change or lose all your current data, and <b>this cannot be undone</b>.
    <br><br>Other devices will reload and also lose their old data. Export a CSV first if you want a backup.
@@ -894,7 +895,7 @@ async function syncQueue(){
    const st=window.__importState;
    if(st.imported===st.expected){
     const partSet=new Set(st.partNumbers);
-    const visible=records.filter(r=>!String(r.Location||"").trim()&&partSet.has(String(r["Part no."]||"").trim().toUpperCase())).length;
+    const visible=records.filter(r=>(!String(r.Location||"").trim()||/^DUP-\d+$/.test(String(r.Location).trim()))&&partSet.has(String(r["Part no."]||"").trim().toUpperCase())).length;
     const complete=visible>=st.expected;
     const summary=`${st.imported.toLocaleString()} / ${st.expected.toLocaleString()} catalog rows confirmed by Google Sheets · ${st.added.toLocaleString()} added · ${st.updated.toLocaleString()} matched · ${st.changed.toLocaleString()} changed · ${st.unchanged.toLocaleString()} unchanged.`;
     const visibility=complete?`${visible.toLocaleString()} imported catalog records are now visible in the HTML inventory.`:`${visible.toLocaleString()} of ${st.expected.toLocaleString()} are currently visible in HTML; use Sync now to reconcile the remaining records.`;
@@ -1278,11 +1279,12 @@ function makeImportBatches(rows,fileName){
 }
 let dataEpoch=localStorage.getItem("parts_epoch")||"0";
 function setDataEpoch(v){if(v===undefined||v===null)return;dataEpoch=String(v);try{localStorage.setItem("parts_epoch",dataEpoch)}catch(e){}}
-function confirmWipe(count,fileName){
+function confirmWipe(count,fileName,dupHtml){
  return new Promise(resolve=>{
   const m=$("wipeModal"),ack=$("wipeAck"),yes=$("wipeYes"),no=$("wipeNo");
   $("wipeSummary").textContent=`Importing "${fileName}" (${count.toLocaleString()} parts) will replace everything currently in the app and in Google Sheets.`;
   ack.checked=false;yes.disabled=true;
+  const db=$("wipeDupBox");if(db){db.innerHTML=dupHtml||"";db.style.display=dupHtml?"block":"none"}
   const done=v=>{m.classList.remove("show");ack.onchange=yes.onclick=no.onclick=null;resolve(v)};
   ack.onchange=()=>{yes.disabled=!ack.checked};
   yes.onclick=()=>done(true);no.onclick=()=>done(false);
@@ -1295,9 +1297,36 @@ function resetLocalData(cursors,epoch){
  syncCursors=cursors||{changes:0,activity:0,history:0};saveCursors();setDataEpoch(epoch);
  saveLocal();render();try{renderHistory()}catch(e){}
 }
+
+// Report of repeated Part no. rows found in the import file: every part, how many times it appears, and each row's values.
+function buildDupReport(allRows){
+ const groups=new Map();
+ allRows.forEach(r=>{const k=String(r['Part no.']).trim().toUpperCase();if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r)});
+ const out=[];groups.forEach(rows=>{if(rows.length>1)out.push(rows.map((r,i)=>({part:r['Part no.'],n:i+1,count:rows.length,location:i?'DUP-'+(i+1):'(blank)',desc:r['Part Description'],srp:r.SRP,cost:r.Cost,end:r['End Inv.']})))});
+ return out;
+}
+function dupReportHtml(groups){
+ if(!groups.length)return"";
+ const rowsN=groups.reduce((a,g)=>a+g.length-1,0);
+ const items=groups.map(g=>{const same=g.every(x=>String(x.desc)===String(g[0].desc)&&String(x.end)===String(g[0].end)&&String(x.srp)===String(g[0].srp)&&String(x.cost)===String(g[0].cost));
+  return `<div style="padding:6px 0;border-top:1px solid #e3e7ee"><b>${esc(g[0].part)}</b> · appears ${g[0].count}×${same?' · <span style="color:#7a1f2a">identical rows</span>':' · <span style="color:#1d6b3a">values differ</span>'}`+
+  g.map(x=>`<div style="margin-left:10px;font-size:12px;opacity:.85">${x.n===1?'Kept row':'Row '+x.n} → Location ${esc(x.location)} · End Inv. ${esc(x.end)} · SRP ${esc(x.srp)} · Cost ${esc(x.cost)}${x.desc?' · '+esc(x.desc):''}</div>`).join("")+`</div>`}).join("");
+ return `<div style="border:1px solid #cfd6e2;border-radius:10px;padding:8px 10px;font-size:13px"><b>${groups.length} part number${groups.length===1?'':'s'} repeated in this file</b> (${rowsN} extra row${rowsN===1?'':'s'} will be added as DUP-2, DUP-3…). Check each one:<div style="max-height:220px;overflow:auto;margin-top:6px">${items}</div></div>`;
+}
+function dupReportCsv(groups){
+ const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+ return ['Part no.,Times in file,Row,Location in app,End Inv.,SRP,Cost,Description',...groups.flat().map(x=>[x.part,x.count,x.n,x.location,x.end,x.srp,x.cost,x.desc].map(q).join(','))].join('\r\n');
+}
+function showDupInStatus(groups){
+ const box=$("importStatus");let d=$("importDupBox");
+ if(!groups.length){if(d)d.remove();return}
+ if(!d){d=document.createElement("div");d.id="importDupBox";d.style.cssText="margin-top:8px;font-size:12px";box.appendChild(d)}
+ d.innerHTML=`<details open><summary style="cursor:pointer;font-weight:600">${groups.length} repeated part number${groups.length===1?'':'s'} – tap to view / hide</summary>${dupReportHtml(groups)}<button class="ghost" id="dupCsvBtn" type="button" style="margin-top:6px;padding:5px 8px;font-size:11px">Download list (CSV)</button></details>`;
+ $("dupCsvBtn").onclick=()=>downloadFile("repeated-parts.csv",dupReportCsv(groups),"text/csv");
+}
 async function importFile(file){
  if(queue.length||isSyncing)throw Error('Please let the pending changes finish synchronizing before starting a new import.');
- importReading=true;cancelImportRequested=false;updateImportControls();
+ importReading=true;cancelImportRequested=false;updateImportControls();try{showDupInStatus([])}catch(e){}
  setImportStatus("",`Loading ${file.name}`,`File size: ${(file.size/1048576).toFixed(2)} MB · Reading and validating the workbook before sending anything to Google Sheets.`,0,false);
  try{
   let items=[],sourceSheet='File',scannedRows=0,text='';
@@ -1313,18 +1342,22 @@ async function importFile(file){
   assertImportNotCancelled();
   setImportStatus("", "Checking inventory columns…", "Validating Part no., Part Description, SRP, Cost, and End Inv.", 20, false);
   validateImportColumns(items);
-  const normalized=items.map(importedRecord).filter(r=>r['Part no.']&&r['Part no.'].toLowerCase()!=='total');
+  const allRows=items.map(importedRecord).filter(r=>r['Part no.']&&r['Part no.'].toLowerCase()!=='total');
   const totalRows=items.filter(r=>String(r['Part no.']??r['Part no']??'').trim().toLowerCase()==='total').length;
-  if(!normalized.length)throw Error('No valid part numbers found in the selected file');
+  if(!allRows.length)throw Error('No valid part numbers found in the selected file');
   if(!netOnline())throw Error('Connect to the internet before importing. No import was queued or saved only on this device.');
   if(queue.length)throw Error('There are pending changes. Synchronize them before importing this workbook.');
+  // Repeated Part no. rows are all imported. The app identifies a row by Part no. + Location, so the 2nd, 3rd... row of the
+  // same part gets a visible placeholder Location (DUP-2, DUP-3, ...) to keep each row separate. Rename it to the real Location later.
+  const seenParts=new Map(),normalized=[],dupParts=new Set();
+  allRows.forEach(r=>{const k=String(r['Part no.']).trim().toUpperCase(),n=(seenParts.get(k)||0)+1;seenParts.set(k,n);if(n>1){dupParts.add(r['Part no.']);normalized.push({...r,Location:'DUP-'+n})}else normalized.push(r)});
+  const duplicateCount=normalized.filter(r=>r.Location).length;
+  const dupGroups=buildDupReport(allRows);
   const partNumbers=normalized.map(r=>String(r['Part no.']).trim().toUpperCase());
-  const duplicateCount=partNumbers.length-new Set(partNumbers).size;
-  if(duplicateCount)throw Error(`The selected sheet contains ${duplicateCount} duplicate Part no. values. Remove duplicates before importing so no catalog row is ambiguous.`);
   const batches=makeImportBatches(normalized,file.name),totalBatches=batches.length;
-  const summary=`Read ${normalized.length.toLocaleString()} valid parts from ${sourceSheet}${totalRows?` (${totalRows} Total summary row skipped)`:''}. Only Part no., Part Description, SRP, Cost, and End Inv. will be imported to Google Sheets → Inventory. ${totalBatches} size-optimized batches will be used; the other inventory fields remain blank on new catalog rows.`;
+  const summary=`Read ${normalized.length.toLocaleString()} valid parts from ${sourceSheet}${totalRows?` (${totalRows} Total summary row skipped)`:''}${duplicateCount?` (${duplicateCount} repeated Part no. row${duplicateCount===1?'':'s'} imported as separate rows with Location DUP-2, DUP-3…; e.g. ${[...dupParts].slice(0,5).join(', ')}${dupParts.size>5?', …':''})`:''}. Only Part no., Part Description, SRP, Cost, and End Inv. will be imported to Google Sheets → Inventory. ${totalBatches} size-optimized batches will be used; the other inventory fields remain blank on new catalog rows.`;
   importReading=false;updateImportControls();
-  if(!(await confirmWipe(normalized.length,file.name))){
+  if(!(await confirmWipe(normalized.length,file.name,dupReportHtml(dupGroups)))){
    setImportStatus("", "Import not started", "You cancelled. Nothing was erased and no rows were uploaded.", 0, false);return;
   }
   importReading=true;updateImportControls();
@@ -1332,10 +1365,12 @@ async function importFile(file){
   const wiped=await jsonp({action:"clearall",payload:JSON.stringify({by:activeProfile})},90000);
   resetLocalData(wiped.cursors,wiped.epoch);
   setImportStatus("", "Old data erased", summary, 15, false);
+  showDupInStatus(dupGroups);
   assertImportNotCancelled();
   window.__importState={expected:normalized.length,imported:0,added:0,updated:0,changed:0,unchanged:0,confirmedBatches:0,totalBatches,partNumbers,fileName:file.name,lastError:"",failedBatch:0};
   window.__importLastError="";window.__importFailedBatch=0;persistImportState();
   importReading=false;syncPaused=false;persistSyncPaused();updateImportControls();
+  if(dupGroups.length)toast(`${dupGroups.length} repeated part number(s) found – listed under the import status.`);
   setImportStatus("",`Ready to upload ${normalized.length.toLocaleString()} catalog rows`,`File loaded · ${scannedRows.toLocaleString()} non-empty source rows · ${totalRows} summary rows skipped · Destination: Google Sheets → Inventory`,20,false);
   // Queue and persist once. Persisting the entire queue after every batch made
   // large imports do unnecessary localStorage work before the first upload.
